@@ -14,7 +14,7 @@ namespace JGUM.Calculators
             if (!JgumSettingsManager.EnableSiegeSurrender)
                 return false;
 
-            if (settlement?.Town == null || !settlement.IsUnderSiege || settlement.SiegeEvent == null)
+            if (settlement?.Town == null || !settlement.IsUnderSiege || settlement.SiegeEvent?.BesiegerCamp == null)
                 return false;
 
             // Food status check: Settlement will not surrender if not starving.
@@ -30,7 +30,7 @@ namespace JGUM.Calculators
             var nearbyEnemyLordStrength = GetNearbyEnemiesStrength(settlement);
             
             // Defenders: Settlement parties + nearby friendly lord parties that can reinforce.
-            var defenders = settlement.Parties.Select(p => p.Party).ToList();
+            var defenders = settlement.Parties?.Where(p => p?.Party != null).Select(p => p.Party).ToList() ?? new System.Collections.Generic.List<PartyBase>();
             var nearbyDefenderParties = GetNearbyDefendingLordParties(settlement);
             defenders.AddRange(nearbyDefenderParties);
             defenders = defenders.Distinct().ToList();
@@ -56,7 +56,7 @@ namespace JGUM.Calculators
             // 2. Count lords without parties but present in the settlement (HeroesWithoutParty).
             var defendingLords = defenders.Where(p => p.MobileParty != null && p.MobileParty.LeaderHero != null)
                 .Select(p => p.MobileParty.LeaderHero)
-                .Concat(settlement.HeroesWithoutParty.Where(h => h.IsLord))
+                .Concat((settlement.HeroesWithoutParty ?? Enumerable.Empty<Hero>()).Where(h => h != null && h.IsLord))
                 .Distinct()
                 .ToList();
             int lordCount = defendingLords.Count;

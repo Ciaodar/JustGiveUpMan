@@ -162,7 +162,7 @@ namespace JGUM.Behaviors
 
         private void OnDailyTickSettlement(Settlement settlement)
         {
-            if (!settlement.IsUnderSiege || SurrenderDialogContext.IsInSurrenderConversation)
+            if (settlement == null || !settlement.IsUnderSiege || SurrenderDialogContext.IsInSurrenderConversation)
                 return;
 
             if (settlement.Party?.MapEvent != null || settlement.SiegeEvent?.BesiegerCamp?.LeaderParty?.MapEvent != null)
@@ -182,7 +182,7 @@ namespace JGUM.Behaviors
                 }
                 else
                 {
-                    var besiegerLeader = settlement.SiegeEvent?.BesiegerCamp.LeaderParty?.LeaderHero;
+                    var besiegerLeader = settlement.SiegeEvent?.BesiegerCamp?.LeaderParty?.LeaderHero;
                     if (besiegerLeader != null)
                     {
                         JGUM.Actions.WarScoreHelper.RecordSiegeSurrenderWarScore(settlement, besiegerLeader);
@@ -341,7 +341,7 @@ namespace JGUM.Behaviors
             var siegeEvent = settlement.SiegeEvent;
             if (siegeEvent == null) return;
 
-            var besiegerLeader = siegeEvent.BesiegerCamp.LeaderParty?.LeaderHero;
+            var besiegerLeader = siegeEvent.BesiegerCamp?.LeaderParty?.LeaderHero;
             if (besiegerLeader == null) return;
 
             OnConversationRelationshipChanges(2);
@@ -412,45 +412,140 @@ namespace JGUM.Behaviors
         {
             var playerParty = MobileParty.MainParty?.Party;
             return playerParty != null &&
-                   settlement.SiegeEvent?.BesiegerCamp.HasInvolvedPartyForEventType(playerParty) == true;
+                   settlement.SiegeEvent?.BesiegerCamp?.HasInvolvedPartyForEventType(playerParty) == true;
+        }
+
+        private static PartyBase? FindSallyOutLeaderParty(Settlement settlement, IFaction besiegerFaction, bool allowLordLeader)
+        {
+            if (!settlement.IsFortification)
+                return null;
+
+            // Priority 1: Strongest active, healthy, hostile, non-subordinate Lord party currently inside the settlement.
+            // Only used when the player leads the besieger camp (so PlayerEncounter.ForceSallyOut creates SiegeSallyOutEventComponent).
+            // For AI-led besieger camps, StartBattleAction.Apply only classifies IsGarrison as MapEvent.BattleTypes.SallyOut.
+            if (allowLordLeader && settlement.Parties != null)
+            {
+                var lordLeader = settlement.Parties
+                    .Where(p => p != null
+                                && p.IsActive
+                                && !p.IsDisbanding
+                                && !p.IsGarrison
+                                && !p.IsMilitia
+                                && !p.IsVillager
+                                && !p.IsCaravan
+                                && p.MapEvent == null
+                                && p.CurrentSettlement == settlement
+                                && (p.Army == null || p.Army.LeaderParty == p)
+                                && p.LeaderHero != null
+                                && p.LeaderHero.IsLord
+                                && p.Party != null
+                                && p.Party.NumberOfHealthyMembers > 0
+                                && p.MapFaction != null
+                                && p.MapFaction.IsAtWarWith(besiegerFaction))
+                    .OrderByDescending(p => p.Party.NumberOfHealthyMembers)
+                    .FirstOrDefault();
+
+                if (lordLeader != null)
+                    return lordLeader.Party;
+            }
+
+            // Priority 2: Active, healthy, hostile GarrisonParty (Militia does not participate in Native sally-outs).
+            var garrisonParty = settlement.Town?.GarrisonParty;
+            if (garrisonParty != null
+                && garrisonParty.IsActive
+                && garrisonParty.MapEvent == null
+                && garrisonParty.CurrentSettlement == settlement
+                && garrisonParty.Party != null
+                && garrisonParty.Party.NumberOfHealthyMembers > 0
+                && garrisonParty.MapFaction != null
+                && garrisonParty.MapFaction.IsAtWarWith(besiegerFaction))
+            {
+                return garrisonParty.Party;
+            }
+
+            return null;
         }
 
 
         private static void StartStarvationSallyOut(Settlement settlement)
         {
-            if (!settlement.IsUnderSiege || !IsPlayerBesieger(settlement))
+            if (settlement == null || !settlement.IsUnderSiege || !settlement.IsFortification || !IsPlayerBesieger(settlement))
                 return;
 
             var playerParty = MobileParty.MainParty;
-            var settlementFaction = settlement.MapFaction;
-            if (playerParty != null && settlementFaction != null)
+            if (playerParty == null
+                || !playerParty.IsActive
+                || playerParty.MapEvent != null
+                || PlayerEncounter.Current != null
+                || PlayerEncounter.Battle != null)
             {
-                var detectionRange = JgumSettingsManager.NearbyEnemyLordDetectionRange;
+                return;
+            }
+
+            var siegeEvent = settlement.SiegeEvent;
+            var besiegerCamp = siegeEvent?.BesiegerCamp;
+            var besiegerLeaderMobileParty = besiegerCamp?.LeaderParty;
+            var besiegerLeaderParty = besiegerLeaderMobileParty?.Party;
+            if (siegeEvent == null
+                || besiegerCamp == null
+                || besiegerLeaderMobileParty == null
+                || !besiegerLeaderMobileParty.IsActive
+                || besiegerLeaderMobileParty.MapEvent != null
+                || besiegerLeaderMobileParty.SiegeEvent != siegeEvent
+                || besiegerLeaderMobileParty.BesiegedSettlement != settlement
+                || besiegerLeaderParty == null)
+            {
+                return;
+            }
+
+            var besiegerFaction = besiegerCamp.MapFaction ?? besiegerLeaderMobileParty.MapFaction;
+            var settlementFaction = settlement.MapFaction;
+            if (besiegerFaction == null || settlementFaction == null || !settlementFaction.IsAtWarWith(besiegerFaction))
+                return;
+
+            var sallyOutLeaderParty = FindSallyOutLeaderParty(
+                settlement,
+                besiegerFaction,
+                allowLordLeader: besiegerLeaderParty == PartyBase.MainParty);
+            if (sallyOutLeaderParty == null)
+                return;
+
+            var detectionRange = JgumSettingsManager.NearbyEnemyLordDetectionRange;
+            if (detectionRange > 0f && MobileParty.All != null)
+            {
                 var settlementPosition = settlement.GatePosition;
 
                 var nearbyDefenders = MobileParty.All
-                    .Where(p => p?.Party != null && p.LeaderHero != null && p.LeaderHero.IsLord)
-                    .Where(p => p.MapFaction != null && p.MapFaction == settlementFaction)
-                    .Where(p => p.CurrentSettlement == null || p.CurrentSettlement == settlement)
-                    .Where(p => p.IsCurrentlyAtSea == playerParty.IsCurrentlyAtSea)
-                    .Where(p => (p.Position - settlementPosition).Length <= detectionRange)
+                    .Where(p => p != null
+                                && p != playerParty
+                                && p.IsActive
+                                && !p.IsDisbanding
+                                && !p.IsVillager
+                                && !p.IsCaravan
+                                && !p.IsGarrison
+                                && !p.IsMilitia
+                                && p.MapEvent == null
+                                && p.CurrentSettlement == null
+                                && p.BesiegedSettlement == null
+                                && (p.Army == null || p.Army.LeaderParty == p)
+                                && p.Party != null
+                                && p.Party.NumberOfHealthyMembers > 0
+                                && p.LeaderHero != null
+                                && p.LeaderHero.IsLord
+                                && p.MapFaction != null
+                                && p.MapFaction == settlementFaction
+                                && p.MapFaction.IsAtWarWith(besiegerFaction)
+                                && p.IsCurrentlyAtSea == playerParty.IsCurrentlyAtSea
+                                && (p.Position - settlementPosition).Length <= detectionRange)
                     .ToList();
 
                 foreach (var party in nearbyDefenders)
                 {
-                    if (party != playerParty && party.CurrentSettlement == null && party.IsCurrentlyAtSea == playerParty.IsCurrentlyAtSea)
-                    {
-                        party.Position = playerParty.Position;
-                    }
+                    party.Position = playerParty.Position;
                 }
             }
 
-            if (PlayerEncounter.Current == null)
-            {
-                if (settlement.IsFortification)
-                    EncounterManager.StartPartyEncounter(settlement.Town?.GarrisonParty.Party,
-                        settlement.SiegeEvent.BesiegerCamp.LeaderParty.Party);
-            }
+            EncounterManager.StartPartyEncounter(sallyOutLeaderParty, besiegerLeaderParty);
 
 
             var encounter = PlayerEncounter.Current;
